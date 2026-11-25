@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,7 +11,7 @@ import (
 	"syscall"
 )
 
-var version = "v0.1.0"
+var version = "v0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -29,6 +30,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runReplayCLI(args[1:], stdout, stderr)
 	case "inspect":
 		return runInspectCLI(args[1:], stdout, stderr)
+	case "diff":
+		if err := runDiff(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: tapeline diff <old.yaml> <new.yaml> [--json] [--fail-on-drift]")
+				return 0
+			}
+			fmt.Fprintf(stderr, "tapeline diff: %v\n", err)
+			return 1
+		}
+		return 0
+	case "ui":
+		if err := runUI(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: tapeline ui <file.yaml> [--compare <other.yaml>] [--port 8788]")
+				return 0
+			}
+			fmt.Fprintf(stderr, "tapeline ui: %v\n", err)
+			return 1
+		}
+		return 0
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "tapeline %s\n", version)
 		return 0
@@ -43,7 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `tapeline %s: deterministic HTTP record, replay, and waterfall inspect CLI
+	fmt.Fprintf(w, `tapeline %s: deterministic HTTP record, replay, diff, and waterfall inspect CLI
 
 Usage:
   tapeline <command> [flags]
@@ -52,12 +73,16 @@ Commands:
   record    Proxy HTTP traffic to a target and save a deterministic YAML cassette
   replay    Serve recorded HTTP exchanges offline from a YAML cassette
   inspect   Render a terminal latency waterfall and summary stats for a cassette
+  diff      Compare two cassettes for status, JSON schema, and latency drift
+  ui        Launch a local loopback web UI for inspecting and diffing cassettes
   version   Print the tapeline version
 
 Examples:
   tapeline record --target http://localhost:3000 --port 8080 --out api.yaml
   tapeline replay --cassette api.yaml --port 8080
   tapeline inspect api.yaml
+  tapeline diff old.yaml new.yaml --fail-on-drift
+  tapeline ui api.yaml --compare new.yaml --port 8788
 
 Run "tapeline <command> --help" for command-specific flags.
 `, version)

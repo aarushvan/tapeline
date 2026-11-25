@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tapeline</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #f8f8f8;
+    --ink: #0a0a0a;
+    --green: #1f6b3a;
+    --muted: #585e5a;
+    --line: #d7dbd8;
+    --selected: #e9f2ec;
+    --red: #9c2929;
+    font: 14px/1.5 "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    color: var(--ink);
+    background: var(--ground);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { max-width: 1440px; margin: auto; padding: clamp(16px, 4vw, 52px); }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+  h1 { font: 650 clamp(32px, 5vw, 52px)/1 "Geist", system-ui, sans-serif; letter-spacing: -.05em; }
+  h1, h2, h3, p { margin: 0; }
+  h2 { font-size: 16px; overflow-wrap: anywhere; }
+  h3 { font-size: 13px; }
+  #meta { color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
+  .tabs, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0;
+  }
+  input, button {
+    font: inherit; color: inherit; background: white;
+    border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px;
+  }
+  button { cursor: pointer; }
+  button:disabled { cursor: wait; opacity: .65; }
+  button:hover:not(:disabled) { border-color: var(--green); }
+  .tabs [aria-selected="true"] { background: var(--green); border-color: var(--green); color: white; }
+  :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  #search { flex: 1; min-width: 180px; max-width: 480px; }
+  .muted { color: var(--muted); }
+  .error, .breaking { color: var(--red); }
+  .scroll { overflow: auto; max-height: 48vh; border: 1px solid var(--line); border-radius: 4px; background: white; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+  th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--ground); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  .req-row { cursor: pointer; }
+  .req-row:hover, .req-row.selected { background: var(--selected); }
+  .route { overflow-wrap: anywhere; min-width: 120px; }
+  .route button {
+    border: 0; padding: 0; color: var(--ink); background: transparent;
+    text-align: left; overflow-wrap: anywhere; text-decoration: underline;
+    text-underline-offset: 3px; text-decoration-color: var(--green);
+  }
+  .badge { display: inline-block; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--green); }
+  .numeric { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .track { position: relative; width: 100%; min-width: 110px; height: 12px; margin-top: 5px; background: var(--selected); border-radius: 4px; overflow: hidden; }
+  .bar { position: absolute; height: 100%; min-width: 2px; background: var(--green); border-radius: 4px; }
+  #inspector { margin-top: 20px; }
+  .panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+  .pane { min-width: 0; border: 1px solid var(--line); border-radius: 4px; background: white; padding: 12px; }
+  .pane p { margin-top: 12px; }
+  pre { margin: 4px 0 0; padding: 8px; background: var(--ground); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 38vh; overflow: auto; font: inherit; }
+  .schema div + div { margin-top: 4px; }
+  #diff-summary { margin-bottom: 10px; }
+  @media (max-width: 640px) {
+    .panes { grid-template-columns: 1fr; }
+    th, td { padding: 7px 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tapeline</h1>
+  <p id="meta" role="status">Loading cassette...</p>
+</header>
+<nav class="tabs" role="tablist" aria-label="Cassette views">
+  <button id="requests-tab" type="button" role="tab" aria-controls="requests" aria-selected="true">Requests</button>
+  <button id="diff-tab" type="button" role="tab" aria-controls="diff" aria-selected="false" tabindex="-1" hidden>Schema &amp; Latency Drift</button>
+</nav>
+<main>
+  <section id="requests" role="tabpanel" aria-labelledby="requests-tab">
+    <div class="toolbar">
+      <label for="search">Filter requests</label>
+      <input id="search" type="search" autocomplete="off" placeholder="GET /items 200">
+      <span id="count" class="muted" role="status"></span>
+    </div>
+    <div class="scroll">
+      <table aria-label="Request waterfall">
+        <thead><tr>
+          <th scope="col">Method</th><th scope="col">Route</th><th scope="col" class="numeric">Status</th>
+          <th scope="col" class="numeric">Latency</th><th scope="col" id="scale">Waterfall</th>
+        </tr></thead>
+        <tbody id="request-rows"></tbody>
+      </table>
+    </div>
+    <section id="inspector" aria-labelledby="selection" hidden>
+      <h2 id="selection"></h2>
+      <div class="panes">
+        <section class="pane" aria-labelledby="request-heading">
+          <h3 id="request-heading">Request</h3>
+          <p class="muted">Headers</p><pre id="request-headers" tabindex="0"></pre>
+          <p class="muted">Body</p><pre id="request-body" tabindex="0"></pre>
+        </section>
+        <section class="pane" aria-labelledby="response-heading">
+          <h3 id="response-heading">Response</h3>
+          <p class="muted">Headers</p><pre id="response-headers" tabindex="0"></pre>
+          <p class="muted">Body</p><pre id="response-body" tabindex="0"></pre>
+        </section>
+      </div>
+    </section>
+  </section>
+  <section id="diff" role="tabpanel" aria-labelledby="diff-tab" hidden>
+    <div class="toolbar">
+      <button id="refresh" type="button">Refresh comparison</button>
+      <span id="diff-state" role="status"></span>
+    </div>
+    <p id="diff-summary"></p>
+    <div class="scroll">
+      <table aria-label="Schema and latency changes">
+        <thead><tr>
+          <th scope="col">Route</th><th scope="col">Change</th><th scope="col">Status</th><th scope="col">Schema</th>
+          <th scope="col" class="numeric">Old</th><th scope="col" class="numeric">New</th><th scope="col" class="numeric">Delta</th>
+        </tr></thead>
+        <tbody id="diff-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+
+const get = id => document.getElementById(id);
+const text = (id, value) => { get(id).textContent = value; };
+const ms = value => value.toFixed(2) + ' ms';
+const route = (path, query) => path + (query ? '?' + query : '');
+const make = (tag, value = '', className = '') => {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  return node;
+};
+const cell = (row, value, className) => {
+  const node = make('td', value, className);
+  row.append(node);
+  return node;
+};
+function emptyRow(table, columns, message) {
+  cell(table.insertRow(), message, 'muted').colSpan = columns;
+}
+async function api(path) {
+  const response = await fetch(path, { cache: 'no-store' });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+  return data;
+}
+function headers(values) {
+  return Object.keys(values || {}).sort((a, b) => a.localeCompare(b))
+    .flatMap(key => (values[key] || []).map(value => key + ': ' + value))
+    .join('\n') || '(no headers)';
+}
+function pretty(raw) {
+  if (!raw) return '(empty body)';
+  try { JSON.parse(raw); } catch (_) { return raw; }
+
+  // Format the original tokens, preserving long integers and repeated keys.
+  const tokens = raw.match(/"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+  const parts = [];
+  let depth = 0;
+  const line = () => '\n' + '  '.repeat(depth);
+  tokens.forEach((token, index) => {
+    const previous = tokens[index - 1];
+    const next = tokens[index + 1];
+    switch (token) {
+      case '{': case '[':
+        depth++;
+        parts.push(token);
+        if (next !== '}' && next !== ']') parts.push(line());
+        break;
+      case '}': case ']':
+        depth--;
+        if (previous !== '{' && previous !== '[') parts.push(line());
+        parts.push(token);
+        break;
+      case ',': parts.push(',', line()); break;
+      case ':': parts.push(': '); break;
+      default: parts.push(token);
+    }
+  });
+  return parts.join('');
+}
+
+let entries = [];
+let selected = null;
+let selectedRow = null;
+let windowMs = 1;
+function inspect(entry, row) {
+  if (selectedRow) {
+    selectedRow.classList.remove('selected');
+    selectedRow.querySelector('button').setAttribute('aria-pressed', 'false');
+  }
+  selected = entry;
+  selectedRow = row;
+  get('inspector').hidden = entry === null;
+  if (!entry) return;
+  row.classList.add('selected');
+  row.querySelector('button').setAttribute('aria-pressed', 'true');
+  const e = entry.exchange;
+  text('selection', e.Method + ' ' + entry.path + ' / ' + e.StatusCode + ' / ' + ms(e.LatencyMs));
+  text('request-headers', headers(e.RequestHeaders));
+  text('response-headers', headers(e.ResponseHeaders));
+  text('request-body', pretty(e.RequestBody));
+  text('response-body', pretty(e.ResponseBody));
+}
+
+function renderRequests() {
+  const terms = get('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const filtered = entries.filter(entry => terms.every(term => entry.search.includes(term)));
+  const body = get('request-rows');
+  const activeEntry = filtered.includes(selected) ? selected : (filtered[0] || null);
+  const rows = document.createDocumentFragment();
+  let activeRow = null;
+  body.replaceChildren();
+  for (const entry of filtered) {
+    const e = entry.exchange;
+    const row = make('tr', '', 'req-row');
+    cell(row).append(make('span', e.Method, 'badge'));
+    const button = make('button', entry.path);
+    button.type = 'button';
+    button.setAttribute('aria-pressed', 'false');
+    cell(row, '', 'route').append(button);
+    cell(row, String(e.StatusCode), e.StatusCode >= 400 ? 'numeric error' : 'numeric');
+    cell(row, ms(e.LatencyMs), 'numeric');
+    const track = make('div', '', 'track');
+    track.title = (Number.isFinite(entry.timestamp) ? '+' + ms(entry.start) : 'Start time unavailable') +
+      ', duration ' + ms(e.LatencyMs);
+    track.setAttribute('aria-hidden', 'true');
+    const bar = make('div', '', 'bar');
+    bar.style.left = (100 * (entry.start / windowMs)) + '%';
+    bar.style.width = (100 * (e.LatencyMs / windowMs)) + '%';
+    track.append(bar);
+    cell(row).append(track);
+    row.addEventListener('click', () => inspect(entry, row));
+    if (entry === activeEntry) activeRow = row;
+    rows.append(row);
+  }
+  body.append(rows);
+  text('count', filtered.length + ' / ' + entries.length);
+  if (!filtered.length) emptyRow(body, 5, entries.length ? 'No matching requests.' : 'No recorded requests.');
+  inspect(activeEntry, activeRow);
+}
+
+function renderDiff(data) {
+  const body = get('diff-rows');
+  body.replaceChildren();
+  const labels = { added_key: 'Added', removed_key: 'Removed', type_changed: 'Type changed' };
+  const summary = get('diff-summary');
+  summary.textContent = data.breaking ? 'Breaking status or schema drift detected.' : 'No breaking status or schema drift.';
+  summary.className = data.breaking ? 'breaking' : 'muted';
+  if (!data.changes.length) emptyRow(body, 7, 'No drift detected.');
+  for (const change of data.changes) {
+    const row = body.insertRow();
+    cell(row, change.method + ' ' + route(change.path, change.query) + ' #' + change.occurrence, 'route');
+    cell(row, change.kind);
+    cell(row, change.status ? change.status.old + ' → ' + change.status.new : '-', change.status ? 'breaking' : '');
+    const schema = cell(row, change.schema?.length ? '' : '-', 'schema');
+    for (const item of change.schema || []) {
+      const types = [item.oldType, item.newType].filter(Boolean).join(' → ');
+      schema.append(make('div', labels[item.kind] + ' ' + item.path + ' (' + types + ')', item.breaking ? 'breaking' : ''));
+    }
+    const latency = change.latency;
+    cell(row, latency ? ms(latency.oldMs) : '-', 'numeric');
+    cell(row, latency ? ms(latency.newMs) : '-', 'numeric');
+    const pct = latency?.deltaPct;
+    cell(row, !latency ? '-' : pct == null ? 'n/a' : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%', 'numeric');
+  }
+}
+async function refreshDiff() {
+  const button = get('refresh');
+  const state = get('diff-state');
+  if (button.disabled) return;
+  button.disabled = true;
+  state.className = 'muted';
+  state.textContent = 'Loading comparison...';
+  try {
+    renderDiff(await api('/api/diff'));
+    state.textContent = 'Updated ' + new Date().toLocaleTimeString();
+  } catch (err) {
+    get('diff-rows').replaceChildren();
+    text('diff-summary', '');
+    state.className = 'error';
+    state.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+function showTab(tab) {
+  for (const id of ['requests', 'diff']) {
+    const active = tab.id === id + '-tab';
+    const button = get(id + '-tab');
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+    get(id).hidden = !active;
+  }
+  if (tab.id === 'diff-tab') refreshDiff();
+}
+for (const id of ['requests-tab', 'diff-tab']) {
+  const tab = get(id);
+  tab.addEventListener('click', () => showTab(tab));
+  tab.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const visible = [get('requests-tab'), get('diff-tab')].filter(button => !button.hidden);
+    const next = event.key === 'Home' ? visible[0] : event.key === 'End' ?
+      visible[visible.length - 1] : visible[(visible.indexOf(tab) + 1) % visible.length];
+    event.preventDefault();
+    showTab(next);
+    next.focus();
+  });
+}
+get('search').addEventListener('input', renderRequests);
+get('refresh').addEventListener('click', refreshDiff);
+setInterval(() => { if (!document.hidden && !get('diff').hidden) refreshDiff(); }, 5000);
+
+async function loadCassette() {
+  try {
+    const cassette = await api('/api/cassette');
+    text('meta', [cassette.Target, cassette.RecordedAt].filter(Boolean).join(' · ') || 'Cassette loaded');
+    get('diff-tab').hidden = !cassette.compare;
+    let origin = Infinity;
+    entries = (cassette.Exchanges || []).map(exchange => {
+      const timestamp = Date.parse(exchange.Timestamp);
+      if (Number.isFinite(timestamp)) origin = Math.min(origin, timestamp);
+      const path = route(exchange.Path, exchange.Query);
+      const search = (exchange.Method + ' ' + path + ' ' + exchange.StatusCode).toLowerCase();
+      return { exchange, timestamp, path, search, start: 0 };
+    });
+    for (const entry of entries) {
+      if (Number.isFinite(entry.timestamp)) entry.start = entry.timestamp - origin;
+      windowMs = Math.max(windowMs, entry.start + entry.exchange.LatencyMs);
+    }
+    text('scale', 'Waterfall / ' + ms(windowMs));
+    renderRequests();
+  } catch (err) {
+    get('meta').className = 'error';
+    text('meta', 'Could not load cassette: ' + err.message);
+  }
+}
+loadCassette();
+</script>
+</body>
+</html>

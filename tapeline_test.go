@@ -146,7 +146,7 @@ func TestRecordReplayInspectEndToEnd(t *testing.T) {
 		t.Fatalf("ReadCassette failed: %v", err)
 	}
 	if loaded.Version != CassetteSchemaVersion {
-		t.Errorf("cassette version = %d, want %d", loaded.Version, CassetteSchemaVersion)
+		t.Errorf("cassette version = %q, want %q", loaded.Version, CassetteSchemaVersion)
 	}
 	if len(loaded.Exchanges) != 5 {
 		t.Fatalf("cassette exchanges = %d, want 5", len(loaded.Exchanges))
@@ -400,7 +400,7 @@ func TestCLIVersionAndHelp(t *testing.T) {
 	if code := run([]string{"--help"}, &out, &errBuf); code != 0 {
 		t.Fatalf("--help exit = %d", code)
 	}
-	if !strings.Contains(out.String(), "record") || !strings.Contains(out.String(), "replay") || !strings.Contains(out.String(), "inspect") {
+	if !strings.Contains(out.String(), "record") || !strings.Contains(out.String(), "replay") || !strings.Contains(out.String(), "inspect") || !strings.Contains(out.String(), "diff") || !strings.Contains(out.String(), "ui") {
 		t.Errorf("--help missing subcommands:\n%s", out.String())
 	}
 

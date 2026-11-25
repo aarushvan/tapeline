@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	CassetteSchemaVersion = 1
+	CassetteSchemaVersion = "1"
 	RedactedValue         = "[REDACTED]"
 )
 
@@ -26,7 +26,7 @@ var defaultSensitiveHeaders = map[string]struct{}{
 
 // Cassette is the top-level deterministic YAML document stored on disk.
 type Cassette struct {
-	Version    int        `yaml:"version"`
+	Version    string     `yaml:"version"`
 	Target     string     `yaml:"target"`
 	RecordedAt string     `yaml:"recorded_at"`
 	Exchanges  []Exchange `yaml:"exchanges"`
@@ -220,6 +220,11 @@ func ReadCassette(path string) (*Cassette, error) {
 		return nil, fmt.Errorf("read cassette %q: %w", path, err)
 	}
 	return UnmarshalCassette(data)
+}
+
+// LoadCassette is an alias for ReadCassette used by diff and UI commands.
+func LoadCassette(path string) (*Cassette, error) {
+	return ReadCassette(path)
 }
 
 func formatEndpoint(path, query string) string {

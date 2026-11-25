@@ -8,6 +8,8 @@
 - **Safe by Default**: Automatically redacts sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, case-insensitively) to `[REDACTED]` unless `--no-redact` is explicitly passed.
 - **Offline Replay (`tapeline replay`)**: Strict offline mock server that replays recorded exchanges deterministically by method, path, and query string (handling sequential calls to the same endpoint in recorded order), tagging hits with `X-Tapeline-Replay: hit` and returning a `404` JSON diagnostic on miss.
 - **Waterfall Inspect (`tapeline inspect`)**: Renders an aligned terminal table showing index, method, path, status, latency (ms), response size (bytes), ASCII latency waterfall bars, and summary stats (total exchanges, errors, average, p50, p95, max).
+- **Schema & Latency Diff (`tapeline diff`)**: Compares two cassettes route-by-route for added/removed endpoints, status code changes, JSON response schema drift (added keys, removed keys, type changes), and latency deltas, with optional `--json` output and `--fail-on-drift` CI gate.
+- **Local Web UI (`tapeline ui`)**: Serves an embedded single-page loopback inspector (`127.0.0.1`) with request filtering, formatted JSON request/response panes, waterfall bars, and live cassette diff comparison.
 
 ## Build
 
@@ -20,7 +22,7 @@ CGO_ENABLED=0 go build -ldflags="-s -w" -o tapeline .
 To embed a specific version tag at build time:
 
 ```bash
-CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=v0.1.0" -o tapeline .
+CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=v0.2.0" -o tapeline .
 ```
 
 ## Quickstart
@@ -29,7 +31,7 @@ CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=v0.1.0" -o tapeline .
 
 ```bash
 tapeline version
-# tapeline v0.1.0
+# tapeline v0.2.0
 ```
 
 ### 2. Record traffic
@@ -62,10 +64,35 @@ tapeline inspect api.yaml
 tapeline inspect --file api.yaml
 ```
 
+### 5. Diff two cassettes for schema and latency drift
+
+```bash
+tapeline diff old.yaml new.yaml
+```
+
+Emit structured JSON or fail CI when breaking status/schema drift is detected:
+
+```bash
+tapeline diff old.yaml new.yaml --json
+tapeline diff old.yaml new.yaml --fail-on-drift
+```
+
+### 6. Launch the embedded loopback web UI
+
+```bash
+tapeline ui api.yaml --port 8788
+```
+
+Include `--compare` to inspect schema and latency drift live in the browser:
+
+```bash
+tapeline ui old.yaml --compare new.yaml --port 8788
+```
+
 ## Cassette Format
 
 ```yaml
-version: 1
+version: "1"
 target: http://localhost:3000
 recorded_at: "2026-11-25T16:30:00Z"
 exchanges:
