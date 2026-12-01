@@ -53,7 +53,7 @@ func Inspect(w io.Writer, c *Cassette, sourceName string) error {
 	fmt.Fprintln(tw, "#\tMETHOD\tPATH\tSTATUS\tLATENCY (ms)\tSIZE (bytes)\tWATERFALL")
 
 	for i, ex := range c.Exchanges {
-		endpoint := formatEndpoint(ex.Path, ex.Query)
+		endpoint := formatEndpoint(ex.endpointPath(), ex.Query)
 		sizeBytes := len(ex.ResponseBody)
 		bar := renderLatencyBar(ex.LatencyMs, maxLatency, waterfallBarWidth)
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%.1f\t%d\t%s\n",

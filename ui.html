@@ -333,7 +333,7 @@ async function loadCassette() {
     entries = (cassette.Exchanges || []).map(exchange => {
       const timestamp = Date.parse(exchange.Timestamp);
       if (Number.isFinite(timestamp)) origin = Math.min(origin, timestamp);
-      const path = route(exchange.Path, exchange.Query);
+      const path = route(exchange.EscapedPath || exchange.Path, exchange.Query);
       const search = (exchange.Method + ' ' + path + ' ' + exchange.StatusCode).toLowerCase();
       return { exchange, timestamp, path, search, start: 0 };
     });

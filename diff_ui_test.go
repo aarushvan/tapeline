@@ -171,6 +171,22 @@ func TestRunDiffGate(t *testing.T) {
 	}
 }
 
+func TestDiffAndUIHelpAndDiffOutput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "empty.yaml")
+	writeTapelineTestCassette(t, path)
+	var out, stderr bytes.Buffer
+	if code := run([]string{"diff", path, path, "--json"}, &out, &stderr); code != 0 || !json.Valid(out.Bytes()) {
+		t.Fatalf("diff returned %d with stdout %q and stderr %q", code, &out, &stderr)
+	}
+	for _, command := range []string{"diff", "ui"} {
+		out.Reset()
+		if code := run([]string{command, "--help"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "Usage: tapeline "+command) {
+			t.Errorf("%s --help returned %d with stdout %q and stderr %q", command, code, &out, &stderr)
+		}
+	}
+}
+
 func TestUIEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	oldPath, nextPath := filepath.Join(dir, "old.yaml"), filepath.Join(dir, "new.yaml")

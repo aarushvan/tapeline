@@ -47,6 +47,7 @@ tapeline record --target http://localhost:3000 --port 8080 --out api.yaml --no-r
 ```
 
 Press `Ctrl+C` (`SIGINT`/`SIGTERM`) to stop the proxy and write the deterministic YAML cassette to disk.
+Streaming HTTP responses are forwarded as they arrive. The cassette stores each complete response body in memory, including binary bodies.
 
 ### 3. Replay offline
 
@@ -55,6 +56,7 @@ tapeline replay --cassette api.yaml --port 8080
 ```
 
 Matched requests return the recorded headers, status code, body, and `X-Tapeline-Replay: hit`. Multiple recordings for the same endpoint play back in recorded order and cycle deterministically once exhausted. Unmatched requests return `404` with a structured JSON diagnostic and `X-Tapeline-Replay: miss`.
+Escaped paths are matched distinctly, so `/files/a%2Fb` and `/files/a/b` can replay different responses. Cassettes that predate `escaped_path` use the standard URL encoding of their stored path.
 
 ### 4. Inspect a cassette
 

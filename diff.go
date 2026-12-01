@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,7 +23,7 @@ type routeKey struct {
 }
 
 func exchangeRoute(e Exchange) routeKey {
-	return routeKey{Method: e.Method, Path: e.Path, Query: e.Query}
+	return routeKey{Method: e.Method, Path: e.endpointPath(), Query: e.Query}
 }
 
 func (r routeKey) label() string {
@@ -257,10 +256,6 @@ func compareShapes(path string, old, next *jsonShape, changes *[]schemaDrift) {
 	}
 }
 
-func runDiff(args []string) error {
-	return runDiffTo(args, os.Stdout)
-}
-
 func runDiffTo(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("diff", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -368,6 +363,9 @@ func parseTapelineFlags(flags *flag.FlagSet, args []string) ([]string, error) {
 		}
 		name, _, explicit := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 		option := flags.Lookup(name)
+		if option == nil && (name == "help" || name == "h") {
+			return nil, flag.ErrHelp
+		}
 		if option == nil {
 			return nil, fmt.Errorf("%s: unknown option %q", flags.Name(), arg)
 		}

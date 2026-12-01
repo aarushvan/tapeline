@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -30,8 +31,23 @@ type captureContextKey struct{}
 type responseCapture struct {
 	statusCode  int
 	respHeaders http.Header
-	respBody    string
-	captured    bool
+	body        *recordedBody
+	errorBody   string
+}
+
+type recordedBody struct {
+	io.ReadCloser
+	data     bytes.Buffer
+	complete bool
+}
+
+func (body *recordedBody) Read(p []byte) (int, error) {
+	n, err := body.ReadCloser.Read(p)
+	_, _ = body.data.Write(p[:n])
+	if err == io.EOF {
+		body.complete = true
+	}
+	return n, err
 }
 
 // Recorder is a thread-safe HTTP reverse proxy handler that captures exchanges
@@ -39,7 +55,7 @@ type responseCapture struct {
 type Recorder struct {
 	target     *url.URL
 	noRedact   bool
-	out        io.Writer
+	logger     *log.Logger
 	recordedAt time.Time
 	proxy      *httputil.ReverseProxy
 
@@ -66,7 +82,7 @@ func NewRecorder(targetRaw string, noRedact bool, out io.Writer) (*Recorder, err
 	rec := &Recorder{
 		target:     parsed,
 		noRedact:   noRedact,
-		out:        out,
+		logger:     log.New(out, "", 0),
 		recordedAt: time.Now().UTC(),
 		exchanges:  []Exchange{},
 	}
@@ -77,22 +93,18 @@ func NewRecorder(targetRaw string, noRedact bool, out io.Writer) (*Recorder, err
 			pr.Out.Host = parsed.Host
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			var bodyBytes []byte
-			if resp.Body != nil {
-				var err error
-				bodyBytes, err = io.ReadAll(resp.Body)
-				if err != nil {
-					return err
-				}
-				_ = resp.Body.Close()
-				resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			// ReverseProxy needs the original bidirectional body for upgrades.
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				return nil
 			}
 
-			if capVal, ok := resp.Request.Context().Value(captureContextKey{}).(*responseCapture); ok && capVal != nil {
-				capVal.statusCode = resp.StatusCode
-				capVal.respHeaders = resp.Header.Clone()
-				capVal.respBody = string(bodyBytes)
-				capVal.captured = true
+			if capture, ok := resp.Request.Context().Value(captureContextKey{}).(*responseCapture); ok {
+				capture.statusCode = resp.StatusCode
+				capture.respHeaders = resp.Header.Clone()
+				if resp.Body != nil {
+					capture.body = &recordedBody{ReadCloser: resp.Body}
+					resp.Body = capture.body
+				}
 			}
 			return nil
 		},
@@ -101,8 +113,7 @@ func NewRecorder(targetRaw string, noRedact bool, out io.Writer) (*Recorder, err
 			if capVal, ok := r.Context().Value(captureContextKey{}).(*responseCapture); ok && capVal != nil {
 				capVal.statusCode = http.StatusBadGateway
 				capVal.respHeaders = http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}}
-				capVal.respBody = msg
-				capVal.captured = true
+				capVal.errorBody = msg
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusBadGateway)
@@ -119,6 +130,10 @@ func (rec *Recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now().UTC()
 	method := r.Method
 	path := r.URL.Path
+	escapedPath := r.URL.EscapedPath()
+	if escapedPath == (&url.URL{Path: path}).EscapedPath() {
+		escapedPath = ""
+	}
 	query := r.URL.RawQuery
 	reqHeaders := r.Header.Clone()
 
@@ -132,7 +147,6 @@ func (rec *Recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = r.Body.Close()
 		r.Body = io.NopCloser(bytes.NewReader(reqBodyBytes))
-		r.ContentLength = int64(len(reqBodyBytes))
 	}
 
 	capState := &responseCapture{}
@@ -143,21 +157,26 @@ func (rec *Recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
 	roundedMs := math.Round(elapsedMs*100) / 100
 
-	if !capState.captured {
+	if capState.statusCode == 0 || (capState.body != nil && !capState.body.complete) {
 		return
 	}
 
+	responseBody := capState.errorBody
+	if capState.body != nil {
+		responseBody = capState.body.data.String()
+	}
 	redact := !rec.noRedact
 	ex := Exchange{
 		Timestamp:       start.Format(time.RFC3339Nano),
 		Method:          method,
 		Path:            path,
+		EscapedPath:     escapedPath,
 		Query:           query,
 		RequestHeaders:  CloneHeaders(reqHeaders, redact),
 		RequestBody:     string(reqBodyBytes),
 		StatusCode:      capState.statusCode,
 		ResponseHeaders: CloneHeaders(capState.respHeaders, redact),
-		ResponseBody:    capState.respBody,
+		ResponseBody:    responseBody,
 		LatencyMs:       roundedMs,
 	}
 
@@ -165,7 +184,7 @@ func (rec *Recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec.exchanges = append(rec.exchanges, ex)
 	rec.mu.Unlock()
 
-	fmt.Fprintf(rec.out, "%s %s -> %d (%.1fms)\n", method, formatEndpoint(path, query), capState.statusCode, elapsedMs)
+	rec.logger.Printf("%s %s -> %d (%.1fms)", method, formatEndpoint(ex.endpointPath(), query), capState.statusCode, elapsedMs)
 }
 
 // Cassette returns a snapshot of all recorded exchanges.
@@ -174,7 +193,11 @@ func (rec *Recorder) Cassette() *Cassette {
 	defer rec.mu.Unlock()
 
 	exchangesCopy := make([]Exchange, len(rec.exchanges))
-	copy(exchangesCopy, rec.exchanges)
+	for i, ex := range rec.exchanges {
+		ex.RequestHeaders = CloneHeaders(http.Header(ex.RequestHeaders), false)
+		ex.ResponseHeaders = CloneHeaders(http.Header(ex.ResponseHeaders), false)
+		exchangesCopy[i] = ex
+	}
 
 	return &Cassette{
 		Version:    CassetteSchemaVersion,
@@ -237,13 +260,19 @@ func RunRecord(ctx context.Context, cfg RecordConfig) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-
-	if err := rec.Save(cfg.OutPath); err != nil {
-		return err
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		_ = srv.Close()
 	}
 
 	c := rec.Cassette()
-	fmt.Fprintf(out, "tapeline record saved %d exchange(s) to %s\n", len(c.Exchanges), cfg.OutPath)
+	if err := WriteCassette(cfg.OutPath, c); err != nil {
+		return errors.Join(err, shutdownErr)
+	}
+
+	rec.logger.Printf("tapeline record saved %d exchange(s) to %s", len(c.Exchanges), cfg.OutPath)
+	if shutdownErr != nil {
+		return fmt.Errorf("shut down recording proxy: %w", shutdownErr)
+	}
 	return nil
 }

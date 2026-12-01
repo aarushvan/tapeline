@@ -128,6 +128,7 @@ func TestRecordReplayInspectEndToEnd(t *testing.T) {
 	}
 
 	// Verify live 1-line recording logs.
+	proxySrv.Close()
 	logText := recordLogs.String()
 	for _, snippet := range []string{"GET /v2/health -> 200", "POST /v2/orders?env=prod -> 201", "GET /v2/fail -> 500"} {
 		if !strings.Contains(logText, snippet) {
@@ -291,6 +292,7 @@ func TestRecordReplayInspectEndToEnd(t *testing.T) {
 		t.Errorf("unexpected miss diagnostic payload: %+v", diag)
 	}
 
+	replaySrv.Close()
 	replayLogText := replayLogs.String()
 	if !strings.Contains(replayLogText, "HIT  GET /v2/health -> 200") || !strings.Contains(replayLogText, "MISS GET /v2/unrecorded?x=1 -> 404") {
 		t.Errorf("unexpected replay logs:\n%s", replayLogText)
@@ -359,6 +361,7 @@ func TestRecordNoRedactFlag(t *testing.T) {
 	_, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
 
+	proxySrv.Close()
 	c := rec.Cassette()
 	if len(c.Exchanges) != 1 {
 		t.Fatalf("got %d exchanges, want 1", len(c.Exchanges))

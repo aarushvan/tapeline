@@ -37,6 +37,7 @@ type Exchange struct {
 	Timestamp       string  `yaml:"timestamp"`
 	Method          string  `yaml:"method"`
 	Path            string  `yaml:"path"`
+	EscapedPath     string  `yaml:"escaped_path,omitempty" json:",omitempty"`
 	Query           string  `yaml:"query,omitempty"`
 	RequestHeaders  Headers `yaml:"request_headers,omitempty"`
 	RequestBody     string  `yaml:"request_body,omitempty"`
@@ -44,6 +45,13 @@ type Exchange struct {
 	ResponseHeaders Headers `yaml:"response_headers,omitempty"`
 	ResponseBody    string  `yaml:"response_body,omitempty"`
 	LatencyMs       float64 `yaml:"latency_ms"`
+}
+
+func (ex Exchange) endpointPath() string {
+	if ex.EscapedPath != "" {
+		return ex.EscapedPath
+	}
+	return ex.Path
 }
 
 // Headers stores HTTP headers and marshals them with deterministically sorted keys
@@ -66,35 +74,21 @@ func (h Headers) MarshalYAML() (any, error) {
 
 	for _, k := range keys {
 		vals := h[k]
-		keyNode := &yaml.Node{
-			Kind:  yaml.ScalarNode,
-			Tag:   "!!str",
-			Value: k,
-		}
+		var keyNode, valNode yaml.Node
+		keyNode.SetString(k)
 
-		var valNode *yaml.Node
 		if len(vals) == 1 {
-			valNode = &yaml.Node{
-				Kind:  yaml.ScalarNode,
-				Tag:   "!!str",
-				Value: vals[0],
-			}
+			valNode.SetString(vals[0])
 		} else {
-			seq := &yaml.Node{
-				Kind: yaml.SequenceNode,
-				Tag:  "!!seq",
+			valNode.Kind = yaml.SequenceNode
+			for _, value := range vals {
+				var item yaml.Node
+				item.SetString(value)
+				valNode.Content = append(valNode.Content, &item)
 			}
-			for _, v := range vals {
-				seq.Content = append(seq.Content, &yaml.Node{
-					Kind:  yaml.ScalarNode,
-					Tag:   "!!str",
-					Value: v,
-				})
-			}
-			valNode = seq
 		}
 
-		node.Content = append(node.Content, keyNode, valNode)
+		node.Content = append(node.Content, &keyNode, &valNode)
 	}
 
 	return node, nil
@@ -112,16 +106,27 @@ func (h *Headers) UnmarshalYAML(value *yaml.Node) error {
 
 	result := make(Headers, len(value.Content)/2)
 	for i := 0; i+1 < len(value.Content); i += 2 {
-		k := value.Content[i].Value
+		k, err := decodeHeaderScalar(value.Content[i])
+		if err != nil {
+			return err
+		}
 		vNode := value.Content[i+1]
 
 		switch vNode.Kind {
 		case yaml.ScalarNode:
-			result[k] = []string{vNode.Value}
+			val, err := decodeHeaderScalar(vNode)
+			if err != nil {
+				return err
+			}
+			result[k] = []string{val}
 		case yaml.SequenceNode:
 			vals := make([]string, 0, len(vNode.Content))
 			for _, item := range vNode.Content {
-				vals = append(vals, item.Value)
+				val, err := decodeHeaderScalar(item)
+				if err != nil {
+					return err
+				}
+				vals = append(vals, val)
 			}
 			result[k] = vals
 		default:
@@ -131,6 +136,20 @@ func (h *Headers) UnmarshalYAML(value *yaml.Node) error {
 
 	*h = result
 	return nil
+}
+
+func decodeHeaderScalar(node *yaml.Node) (string, error) {
+	if node.Kind != yaml.ScalarNode {
+		return "", fmt.Errorf("expected scalar header, got YAML node kind %d", node.Kind)
+	}
+	if node.Tag == "!!binary" {
+		var decoded string
+		err := node.Decode(&decoded)
+		return decoded, err
+	}
+	// Older cassettes can contain unquoted strings that YAML resolves as
+	// numbers, booleans, or null. Keep the original text in those cases.
+	return node.Value, nil
 }
 
 // IsSensitiveHeader reports whether a header name matches the default redaction list

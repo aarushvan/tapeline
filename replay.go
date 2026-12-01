@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,7 +42,7 @@ type replayMissPayload struct {
 // exchanges recorded in a Cassette.
 type Replayer struct {
 	cassetteName string
-	out          io.Writer
+	logger       *log.Logger
 
 	mu       sync.Mutex
 	index    map[replayKey][]Exchange
@@ -58,18 +59,26 @@ func NewReplayer(c *Cassette, cassetteName string, out io.Writer) (*Replayer, er
 	}
 
 	idx := make(map[replayKey][]Exchange)
-	for _, ex := range c.Exchanges {
+	for i, ex := range c.Exchanges {
+		if ex.StatusCode != 0 && (ex.StatusCode < 200 || ex.StatusCode > 599) {
+			return nil, fmt.Errorf("exchange %d: invalid replay status %d", i+1, ex.StatusCode)
+		}
+		path := ex.EscapedPath
+		if path == "" {
+			path = (&url.URL{Path: ex.Path}).EscapedPath()
+		}
 		key := replayKey{
 			Method: strings.ToUpper(ex.Method),
-			Path:   ex.Path,
+			Path:   path,
 			Query:  canonicalQuery(ex.Query),
 		}
+		ex.ResponseHeaders = replayHeaders(ex.ResponseHeaders, key.Method, ex.StatusCode)
 		idx[key] = append(idx[key], ex)
 	}
 
 	return &Replayer{
 		cassetteName: cassetteName,
-		out:          out,
+		logger:       log.New(out, "", 0),
 		index:        idx,
 		counters:     make(map[replayKey]int),
 	}, nil
@@ -81,7 +90,7 @@ func NewReplayer(c *Cassette, cassetteName string, out io.Writer) (*Replayer, er
 func (rep *Replayer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := replayKey{
 		Method: strings.ToUpper(r.Method),
-		Path:   r.URL.Path,
+		Path:   r.URL.EscapedPath(),
 		Query:  canonicalQuery(r.URL.RawQuery),
 	}
 
@@ -91,13 +100,13 @@ func (rep *Replayer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	found := false
 	if len(matches) > 0 {
 		pos := rep.counters[key]
-		ex = matches[pos%len(matches)]
-		rep.counters[key] = pos + 1
+		ex = matches[pos]
+		rep.counters[key] = (pos + 1) % len(matches)
 		found = true
 	}
 	rep.mu.Unlock()
 
-	endpoint := formatEndpoint(r.URL.Path, r.URL.RawQuery)
+	endpoint := formatEndpoint(key.Path, r.URL.RawQuery)
 
 	if !found {
 		w.Header().Set("Content-Type", "application/json")
@@ -114,14 +123,11 @@ func (rep *Replayer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(payload)
 
-		fmt.Fprintf(rep.out, "MISS %s %s -> 404\n", r.Method, endpoint)
+		rep.logger.Printf("MISS %s %s -> 404", r.Method, endpoint)
 		return
 	}
 
 	for k, vals := range ex.ResponseHeaders {
-		if shouldSkipReplayHeader(k) {
-			continue
-		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
@@ -133,20 +139,43 @@ func (rep *Replayer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	w.WriteHeader(status)
-	if ex.ResponseBody != "" {
+	if r.Method != http.MethodHead && status != http.StatusNoContent &&
+		status != http.StatusNotModified && ex.ResponseBody != "" {
 		_, _ = io.WriteString(w, ex.ResponseBody)
 	}
 
-	fmt.Fprintf(rep.out, "HIT  %s %s -> %d (recorded %.1fms)\n", r.Method, endpoint, status, ex.LatencyMs)
+	rep.logger.Printf("HIT  %s %s -> %d (recorded %.1fms)", r.Method, endpoint, status, ex.LatencyMs)
 }
 
-func shouldSkipReplayHeader(name string) bool {
-	switch strings.ToLower(name) {
-	case "content-length", "transfer-encoding", "connection", "keep-alive":
-		return true
-	default:
-		return false
+func replayHeaders(headers Headers, method string, status int) Headers {
+	connectionHeaders := make(map[string]bool)
+	for name, values := range headers {
+		if strings.EqualFold(name, "Connection") {
+			for _, value := range values {
+				for _, token := range strings.Split(value, ",") {
+					connectionHeaders[strings.ToLower(strings.TrimSpace(token))] = true
+				}
+			}
+		}
 	}
+	out := make(Headers, len(headers))
+	for name, values := range headers {
+		lower := strings.ToLower(name)
+		if connectionHeaders[lower] {
+			continue
+		}
+		switch lower {
+		case "connection", "proxy-connection", "keep-alive", "proxy-authenticate",
+			"proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade":
+			continue
+		case "content-length":
+			if method != http.MethodHead && status != http.StatusNotModified {
+				continue
+			}
+		}
+		out[name] = append([]string(nil), values...)
+	}
+	return out
 }
 
 func canonicalQuery(raw string) string {
@@ -209,7 +238,10 @@ func RunReplay(ctx context.Context, cfg ReplayConfig) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
+		return fmt.Errorf("shut down replay server: %w", err)
+	}
 
 	fmt.Fprintln(out, "tapeline replay stopped")
 	return nil

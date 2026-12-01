@@ -31,7 +31,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "inspect":
 		return runInspectCLI(args[1:], stdout, stderr)
 	case "diff":
-		if err := runDiff(args[1:]); err != nil {
+		if err := runDiffTo(args[1:], stdout); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				fmt.Fprintln(stdout, "Usage: tapeline diff <old.yaml> <new.yaml> [--json] [--fail-on-drift]")
 				return 0
