@@ -1,120 +1,87 @@
 # tapeline
 
-`tapeline` is a lightweight, zero-bloat Go CLI for deterministic HTTP traffic recording, strict offline replay, and terminal waterfall inspection.
+[![CI](https://github.com/aarushvan/tapeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aarushvan/tapeline/actions/workflows/ci.yml)
 
-## Features
-
-- **Record (`tapeline record`)**: Local HTTP reverse proxy that forwards traffic to an upstream target, logs live 1-line request summaries, and writes a clean, Git-friendly YAML cassette with sorted header keys.
-- **Safe by Default**: Automatically redacts sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, case-insensitively) to `[REDACTED]` unless `--no-redact` is explicitly passed.
-- **Offline Replay (`tapeline replay`)**: Strict offline mock server that replays recorded exchanges deterministically by method, path, and query string (handling sequential calls to the same endpoint in recorded order), tagging hits with `X-Tapeline-Replay: hit` and returning a `404` JSON diagnostic on miss.
-- **Waterfall Inspect (`tapeline inspect`)**: Renders an aligned terminal table showing index, method, path, status, latency (ms), response size (bytes), ASCII latency waterfall bars, and summary stats (total exchanges, errors, average, p50, p95, max).
-- **Schema & Latency Diff (`tapeline diff`)**: Compares two cassettes route-by-route for added/removed endpoints, status code changes, JSON response schema drift (added keys, removed keys, type changes), and latency deltas, with optional `--json` output and `--fail-on-drift` CI gate.
-- **Local Web UI (`tapeline ui`)**: Serves an embedded single-page loopback inspector (`127.0.0.1`) with request filtering, formatted JSON request/response panes, waterfall bars, and live cassette diff comparison.
-
-## Build
-
-Requires Go 1.22+.
-
-```bash
-CGO_ENABLED=0 go build -ldflags="-s -w" -o tapeline .
-```
-
-To embed a specific version tag at build time:
-
-```bash
-CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=v0.2.0" -o tapeline .
-```
+Tapeline records HTTP exchanges through a local reverse proxy and replays
+them from a YAML cassette. Inspect the request waterfall in a terminal or
+browser, or compare two recordings for status, JSON schema, and latency changes.
 
 ## Quickstart
 
-### 1. Check version
+Build with Go 1.27.4 or later from the repository root.
 
-```bash
-tapeline version
-# tapeline v0.2.0
+```sh
+CGO_ENABLED=0 go build -ldflags="-s -w" -o tapeline .
+./tapeline --help
 ```
 
-### 2. Record traffic
+Start a test upstream in another terminal. This example requires Python 3.
 
-```bash
-tapeline record --target http://localhost:3000 --port 8080 --out api.yaml
+```sh
+upstream_dir=$(mktemp -d)
+printf '{"ok":true}\n' > "$upstream_dir/status.json"
+python3 -m http.server 3000 --bind 127.0.0.1 --directory "$upstream_dir"
 ```
 
-Pass `--no-redact` to disable default sensitive header redaction:
+Start the recorder in the checkout.
 
-```bash
-tapeline record --target http://localhost:3000 --port 8080 --out api.yaml --no-redact
+```sh
+./tapeline record --target http://127.0.0.1:3000 --port 8080 --out api.yaml
 ```
 
-Press `Ctrl+C` (`SIGINT`/`SIGTERM`) to stop the proxy and write the deterministic YAML cassette to disk.
-Streaming HTTP responses are forwarded as they arrive. The cassette stores each complete response body in memory, including binary bodies.
+Send a request from a separate terminal.
 
-### 3. Replay offline
-
-```bash
-tapeline replay --cassette api.yaml --port 8080
+```sh
+curl http://127.0.0.1:8080/status.json
 ```
 
-Matched requests return the recorded headers, status code, body, and `X-Tapeline-Replay: hit`. Multiple recordings for the same endpoint play back in recorded order and cycle deterministically once exhausted. Unmatched requests return `404` with a structured JSON diagnostic and `X-Tapeline-Replay: miss`.
-Escaped paths are matched distinctly, so `/files/a%2Fb` and `/files/a/b` can replay different responses. Cassettes that predate `escaped_path` use the standard URL encoding of their stored path.
+Press Ctrl+C in the recorder terminal to write the cassette.
+Stop the test upstream to check offline replay. Request the same URL again
+while replay is running.
 
-### 4. Inspect a cassette
-
-```bash
-tapeline inspect api.yaml
-# or
-tapeline inspect --file api.yaml
+```sh
+./tapeline inspect api.yaml
+./tapeline replay --cassette api.yaml --port 8080
 ```
 
-### 5. Diff two cassettes for schema and latency drift
+Run `./tapeline ui api.yaml --port 8788` and open
+[127.0.0.1:8788](http://127.0.0.1:8788/) for the waterfall and formatted
+request and response bodies. Pass `--compare next.yaml` to compare recordings.
 
-```bash
-tapeline diff old.yaml new.yaml
+## Architecture
+
+- `proxy.go` forwards requests and streams responses as they arrive. It
+  buffers bodies for each complete exchange, including binary bodies.
+- `cassette.go` reads and writes YAML with sorted header keys. By default
+  it redacts Authorization, Cookie, Set-Cookie, and X-Api-Key headers
+  case-insensitively. `--no-redact` keeps those values. Request and response
+  bodies are stored verbatim.
+- `replay.go` indexes exchanges by method, escaped path, and query. Replay
+  treats different parameter names as unordered and preserves the value
+  order for repeated names. A route with multiple recordings cycles through
+  its responses in recording order. Matches set `X-Tapeline-Replay: hit`.
+  Misses return 404 JSON and `X-Tapeline-Replay: miss`.
+- The CLI inspector and embedded web UI read the same cassette format.
+  Both comparison surfaces use the status, schema, and latency diff in
+  `diff.go`.
+
+Use `./tapeline diff api.yaml next.yaml --json` for machine-readable output.
+Add `--fail-on-drift` to fail on breaking status or schema changes.
+
+## Tests and benchmark
+
+```sh
+go test -race ./...
+go test -run '^$' -bench '^BenchmarkReplay$' -benchmem
 ```
 
-Emit structured JSON or fail CI when breaking status/schema drift is detected:
+On an Apple M5 with Go 1.27.4 (`darwin/arm64`), matching a recorded route
+and writing its 1,024-byte body took **523.0 ns/op**, **2,080 B/op**, and
+**16 allocs/op** over 2,250,187 iterations. The benchmark calls the replay
+handler with an in-memory HTTP recorder and includes query normalization.
 
-```bash
-tapeline diff old.yaml new.yaml --json
-tapeline diff old.yaml new.yaml --fail-on-drift
-```
+## Releases and license
 
-### 6. Launch the embedded loopback web UI
-
-```bash
-tapeline ui api.yaml --port 8788
-```
-
-Include `--compare` to inspect schema and latency drift live in the browser:
-
-```bash
-tapeline ui old.yaml --compare new.yaml --port 8788
-```
-
-## Cassette Format
-
-```yaml
-version: "1"
-target: http://localhost:3000
-recorded_at: "2026-11-25T16:30:00Z"
-exchanges:
-  - timestamp: "2026-11-25T16:30:01.123456Z"
-    method: POST
-    path: /v2/orders
-    query: env=prod
-    request_headers:
-      Authorization: "[REDACTED]"
-      Content-Type: application/json
-      X-Api-Key: "[REDACTED]"
-    request_body: '{"sku":"tape-1","qty":3}'
-    status_code: 201
-    response_headers:
-      Content-Type: application/json
-      Set-Cookie: "[REDACTED]"
-    response_body: '{"id":"ord_1"}'
-    latency_ms: 4.1
-```
-
-## License
-
-Dual-licensed under either the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+Download binaries and checksums for macOS arm64 and Linux x86_64 or arm64
+from the [releases page](https://github.com/aarushvan/tapeline/releases/latest).
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

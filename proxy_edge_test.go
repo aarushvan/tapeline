@@ -252,6 +252,29 @@ func BenchmarkReplay(b *testing.B) {
 	}
 }
 
+func TestReplayPreservesRepeatedQueryValueOrder(t *testing.T) {
+	rep, err := NewReplayer(&Cassette{Exchanges: []Exchange{
+		{Method: "GET", Path: "/items", Query: "tag=a&tag=b&page=2", ResponseBody: "first"},
+		{Method: "GET", Path: "/items", Query: "tag=b&tag=a&page=2", ResponseBody: "reversed"},
+		{Method: "GET", Path: "/items", Query: "page=2&tag=a&tag=b", ResponseBody: "second"},
+	}}, "query.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ query, want string }{
+		{"page=2&tag=a&tag=b", "first"},
+		{"tag=b&page=2&tag=a", "reversed"},
+		{"tag=a&page=2&tag=b", "second"},
+		{"tag=a&tag=b&page=2", "first"},
+	} {
+		w := httptest.NewRecorder()
+		rep.ServeHTTP(w, httptest.NewRequest("GET", "/items?"+tc.query, nil))
+		if w.Code != http.StatusOK || w.Body.String() != tc.want {
+			t.Fatalf("query %q: got %d %q, want 200 %q", tc.query, w.Code, w.Body.String(), tc.want)
+		}
+	}
+}
+
 func TestInvalidReplayStatus(t *testing.T) {
 	for _, status := range []int{-1, 101, 999, 1000} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
